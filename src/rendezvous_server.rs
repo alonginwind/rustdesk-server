@@ -1,6 +1,5 @@
 use crate::common::*;
 use crate::peer::*;
-use hbb_common::bytes::BufMut;
 use hbb_common::{
     allow_err, bail,
     bytes::{Bytes, BytesMut},
@@ -18,10 +17,9 @@ use hbb_common::{
         *,
     },
     sodiumoxide::crypto::{
-        box_, box_::PublicKey, box_::SecretKey, secretbox, secretbox::Key, secretbox::Nonce, sign,
+        box_, box_::PublicKey, box_::SecretKey, secretbox, sign,
     },
     sodiumoxide::hex,
-    tcp,
     tcp::Encrypt,
     tcp::{listen_any, FramedStream},
     timeout,
