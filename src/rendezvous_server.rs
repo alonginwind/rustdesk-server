@@ -198,6 +198,23 @@ fn validate_relay_response(uuid: &str, relay_server: &str) -> Result<(), &'stati
     validate_relay_uuid(uuid)
 }
 
+/// Build the copy of a relay request that is forwarded to the destination peer.
+///
+/// The address is rewritten to the requester's real one so the peer knows where to punch, and
+/// everything needed to join the relay (id, uuid, relay_server, secure, ...) is kept. Dropped:
+/// the account token, which only the gateway needs, plus any permission override or audit
+/// context the requester filled in itself — a peer must only trust permission overrides that
+/// come from the server, never from whoever is asking to control it.
+fn relay_request_for_peer(request: RequestRelay, addr: SocketAddr) -> RequestRelay {
+    RequestRelay {
+        socket_addr: AddrMangle::encode(addr).into(),
+        token: Default::default(),
+        control_permissions: MessageField::none(),
+        controlled_context: MessageField::none(),
+        ..request
+    }
+}
+
 #[derive(Clone)]
 struct Inner {
     serial: i32,
@@ -660,7 +677,7 @@ impl RendezvousServer {
                     allow_err!(self.handle_tcp_punch_hole_request(addr, ph, key, ws).await);
                     return true;
                 }
-                Some(rendezvous_message::Union::RequestRelay(mut rf)) => {
+                Some(rendezvous_message::Union::RequestRelay(rf)) => {
                     if let Err(err) = validate_relay_uuid(&rf.uuid) {
                         log::warn!(
                             "Drop RequestRelay from {}: {} (length {})",
@@ -679,8 +696,7 @@ impl RendezvousServer {
                     }
                     if let Some(peer) = self.pm.get_in_memory(&rf.id).await {
                         let mut msg_out = RendezvousMessage::new();
-                        rf.socket_addr = AddrMangle::encode(addr).into();
-                        msg_out.set_request_relay(rf);
+                        msg_out.set_request_relay(relay_request_for_peer(rf, addr));
                         let peer_addr = peer.read().await.socket_addr;
                         self.tx.send(Data::Msg(msg_out.into(), peer_addr)).ok();
                     }
@@ -2291,6 +2307,26 @@ mod tests {
         });
         let len = msg.write_to_bytes().unwrap().len();
         assert!(len <= DEFAULT_MAX_MESSAGE_KB << 10, "{len}");
+    }
+
+    #[test]
+    fn forwarded_relay_request_omits_token_permissions_and_audit_context() {
+        const KEYBOARD_ENABLED: u64 = 2;
+        let addr = (Ipv4Addr::LOCALHOST, 12345).into();
+        let mut request = RequestRelay::new();
+        request.uuid = "relay-session".into();
+        request.token = "test-token".into();
+        let policy = request.control_permissions.mut_or_insert_default();
+        policy.permissions = KEYBOARD_ENABLED;
+        let context = request.controlled_context.mut_or_insert_default();
+        context.conn_audit_ref = "audit-ref".into();
+
+        let forwarded = relay_request_for_peer(request, addr);
+        assert!(forwarded.token.is_empty());
+        assert!(forwarded.control_permissions.is_none());
+        assert!(forwarded.controlled_context.is_none());
+        assert_eq!(forwarded.uuid, "relay-session");
+        assert_eq!(AddrMangle::decode(&forwarded.socket_addr), addr);
     }
 
     #[test]
