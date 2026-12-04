@@ -208,10 +208,35 @@ jobs:
           update_existing: true
           files: ${{ matrix.job.name }}/rustdesk-server-${{ matrix.job.os }}-${{ matrix.job.name }}${{ matrix.job.suffix }}.zip
             
+  # 解析 rustdesk-api:latest 对应的发布标签，用于组合标签 server-<tag>-api-<api-tag>
+  api-version:
+    name: Resolve API version
+    runs-on: ubuntu-24.04
+
+    outputs:
+      tag: ${{ steps.lookup.outputs.tag }}
+
+    steps:
+
+      - name: Match the API release tag published as :latest
+        id: lookup
+        run: |
+          latest=$(curl -fsSL https://hub.docker.com/v2/repositories/alonginwind/rustdesk-api/tags/latest | jq -r .digest)
+          tag=$(curl -fsSL "https://hub.docker.com/v2/repositories/alonginwind/rustdesk-api/tags?page_size=100&ordering=last_updated" |
+            jq -r --arg digest "$latest" '[.results[] | select(.digest == $digest and (.name | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$")))] | .[0].name // empty')
+          if [[ -z "$tag" ]]; then
+            echo "::error::Cannot resolve the API release tag sharing the :latest digest"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "::notice::API release tag is $tag"
+
   # docker build and push of single-arch images
   docker:
     name: Docker push - ${{ matrix.job.name }}
-    needs: build
+    needs:
+      - build
+      - api-version
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -265,6 +290,9 @@ jobs:
           echo "GIT_TAG=$T" >> $GITHUB_ENV
           echo "MAJOR_TAG=$M" >> $GITHUB_ENV
 
+      - name: Get combined tag
+        run: echo "COMBINED_TAG=server-${GIT_TAG}-api-${{ needs.api-version.outputs.tag }}" >> $GITHUB_ENV
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
@@ -278,12 +306,15 @@ jobs:
             ${{ secrets.DOCKER_IMAGE }}:${{ env.LATEST_TAG }}-${{ matrix.job.name }}
             ${{ secrets.DOCKER_IMAGE }}:${{ env.GIT_TAG }}-${{ matrix.job.name }}
             ${{ secrets.DOCKER_IMAGE }}:${{ env.MAJOR_TAG }}-${{ matrix.job.name }}
+            ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}-${{ matrix.job.name }}
           labels: ${{ steps.meta.outputs.labels }}
 
   # docker build and push of multiarch images
   docker-manifest:
     name: Docker manifest s6
-    needs: docker
+    needs:
+      - docker
+      - api-version
     runs-on: ubuntu-24.04
 
     steps:
@@ -302,6 +333,9 @@ jobs:
           M=${T%%.*}
           echo "GIT_TAG=$T" >> $GITHUB_ENV
           echo "MAJOR_TAG=$M" >> $GITHUB_ENV
+
+      - name: Get combined tag
+        run: echo "COMBINED_TAG=server-${GIT_TAG}-api-${{ needs.api-version.outputs.tag }}" >> $GITHUB_ENV
 
       # manifest for :1.2.3 tag
       #  this has to run only if invoked by a new tag
@@ -338,6 +372,18 @@ jobs:
             ${{ secrets.DOCKER_IMAGE }}:${{ env.LATEST_TAG }}-arm64v8,
             ${{ secrets.DOCKER_IMAGE }}:${{ env.LATEST_TAG }}-armv7,
 #            ${{ secrets.DOCKER_IMAGE }}:${{ env.LATEST_TAG }}-i386
+          push: true
+
+      # manifest for :server-vX.Y.Z-api-vA.B.C tag
+      - name: Create and push manifest (:server-VERSION-api-VERSION)
+        uses: Noelware/docker-manifest-action@1.0.0
+        with:
+          tags: ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}
+          inputs: |
+            ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}-amd64,
+            ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}-arm64v8,
+            ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}-armv7,
+#            ${{ secrets.DOCKER_IMAGE }}:${{ env.COMBINED_TAG }}-i386
           push: true
 
             
