@@ -308,6 +308,7 @@ impl RendezvousServer {
     #[tokio::main(flavor = "multi_thread")]
     pub async fn start(port: i32, serial: i32, key: &str, rmem: usize) -> ResultType<()> {
         let (key, sk) = Self::get_server_sk(key);
+        init_client_ip_config()?;
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
@@ -1789,24 +1790,7 @@ impl RendezvousServer {
         if ws {
             use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
             let callback = |req: &Request, response: Response| {
-                let headers = req.headers();
-                let real_ip = headers
-                    .get("X-Real-IP")
-                    .or_else(|| headers.get("X-Forwarded-For"))
-                    .and_then(|header_value| header_value.to_str().ok());
-                let real_port = headers
-                    .get("X-Real-Port")
-                    .and_then(|header_value| header_value.to_str().ok());
-                if let Some(ip) = real_ip {
-                    let port = real_port
-                        .and_then(|p| p.parse::<u16>().ok())
-                        .unwrap_or(0);
-                    if ip.contains('.') {
-                        addr = format!("{ip}:{port}").parse().unwrap_or(addr);
-                    } else {
-                        addr = format!("[{ip}]:{port}").parse().unwrap_or(addr);
-                    }
-                }
+                addr = websocket_client_addr(addr, req.headers());
                 Ok(response)
             };
             let ws_config = tungstenite::protocol::WebSocketConfig::default()
